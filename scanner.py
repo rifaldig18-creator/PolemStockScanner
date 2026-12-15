@@ -136,34 +136,83 @@ def bulat_atas(h):
 
 # ------------------------------------------------------------ daftar saham
 def ambil_daftar_saham():
-    # 1) file buatan lu sendiri
+    """Daftar SEMUA saham BEI, digabung dari beberapa sumber, di-cache 7 hari."""
+    # 1) file buatan lu sendiri (selalu diprioritaskan)
     if os.path.exists(FILE_DAFTAR):
         kode = _baca_kode(FILE_DAFTAR)
         if kode:
             log(f"Daftar saham dari daftar_saham.txt: {len(kode)} kode")
             return kode
-    # 2) daftar resmi IDX (kadang diblokir, makanya ada cache)
-    try:
-        url = ("https://www.idx.co.id/primary/StockData/GetSecuritiesStock"
-               "?start=0&length=9999&code=&sector=&board=&language=id-id")
-        r = requests.get(url, headers=UA, timeout=20)
-        data = r.json().get("data", [])
-        kode = sorted({d["Code"].strip().upper() for d in data if d.get("Code")})
-        if len(kode) > 300:
-            with open(FILE_CACHE_IDX, "w", encoding="utf-8") as f:
-                f.write("\n".join(kode))
-            log(f"Daftar saham dari IDX: {len(kode)} kode")
+    # 2) cache yang masih segar
+    if os.path.exists(FILE_CACHE_IDX):
+        umur = time.time() - os.path.getmtime(FILE_CACHE_IDX)
+        kode = _baca_kode(FILE_CACHE_IDX)
+        if kode and len(kode) > 300 and umur < 7 * 86400:
+            log(f"Daftar saham dari cache: {len(kode)} kode")
             return kode
-    except Exception:
-        pass
+    # 3) ambil dari banyak sumber, lalu digabung
+    semua = set()
+    for nama, fungsi in (("IDX", _dari_idx), ("Wikipedia", _dari_wikipedia),
+                         ("Yahoo", _dari_yahoo)):
+        try:
+            hasil = fungsi()
+            log(f"  sumber {nama}: {len(hasil)} kode")
+            semua |= hasil
+        except Exception as e:
+            log(f"  sumber {nama} gagal: {str(e)[:80]}")
+    if len(semua) > 300:
+        semua |= set(CADANGAN_SAHAM)
+        kode = sorted(semua)
+        with open(FILE_CACHE_IDX, "w", encoding="utf-8") as f:
+            f.write("\n".join(kode))
+        log(f"Daftar SEMUA saham BEI: {len(kode)} kode")
+        return kode
+    # 4) cache lama, atau cadangan
     if os.path.exists(FILE_CACHE_IDX):
         kode = _baca_kode(FILE_CACHE_IDX)
         if kode:
-            log(f"Daftar saham dari cache IDX: {len(kode)} kode")
+            log(f"Daftar saham dari cache lama: {len(kode)} kode")
             return kode
-    log(f"Pakai daftar cadangan ({len(CADANGAN_SAHAM)} saham likuid). "
-        "Untuk semua saham, lihat PANDUAN.md bagian daftar_saham.txt")
+    log(f"Pakai daftar cadangan ({len(CADANGAN_SAHAM)} saham likuid).")
     return sorted(set(CADANGAN_SAHAM))
+
+
+def _dari_idx():
+    url = ("https://www.idx.co.id/primary/StockData/GetSecuritiesStock"
+           "?start=0&length=9999&code=&sector=&board=&language=id-id")
+    data = requests.get(url, headers=UA, timeout=20).json().get("data", [])
+    return {d["Code"].strip().upper() for d in data if d.get("Code")}
+
+
+def _dari_wikipedia():
+    judul = "Daftar_perusahaan_yang_tercatat_di_Bursa_Efek_Indonesia"
+    ua = {"User-Agent": "PolemStockScanner/1.0 (personal stock screener)"}
+    kode = set()
+    raw = requests.get(f"https://id.wikipedia.org/w/index.php?title={judul}&action=raw",
+                       headers=ua, timeout=30).text
+    kode |= set(re.findall(r"IDX\s*[|:]\s*([A-Z]{4})\b", raw))
+    if len(kode) < 300:
+        h = requests.get(f"https://id.wikipedia.org/wiki/{judul}", headers=ua, timeout=30).text
+        teks = html.unescape(re.sub(r"<[^>]+>", " ", h))
+        kode |= set(re.findall(r"IDX\s*:\s*([A-Z]{4})\b", teks))
+    return kode
+
+
+def _dari_yahoo():
+    import yfinance as yf
+    q = yf.EquityQuery("eq", ["exchange", "JKT"])
+    kode, offset = set(), 0
+    while offset < 3000:
+        r = yf.screen(q, size=250, offset=offset, sortField="intradaymarketcap", sortAsc=False)
+        quotes = r.get("quotes", [])
+        for x in quotes:
+            sym = x.get("symbol", "")
+            if sym.endswith(".JK") and len(sym) == 7:
+                kode.add(sym[:4])
+        if len(quotes) < 250:
+            break
+        offset += 250
+    return kode
 
 
 def _baca_kode(path):
@@ -221,6 +270,37 @@ def vwap_hari_ini(df):
     d = df[[x.date() == hari for x in df.index]]
     tp = (d["High"] + d["Low"] + d["Close"]) / 3
     return float((tp * d["Volume"]).sum() / d["Volume"].sum())
+
+
+# ------------------------------------------------------------ kondisi IHSG
+def kondisi_ihsg():
+    try:
+        import yfinance as yf
+        df = yf.download(["^JKSE"], period="1y", interval="1d", auto_adjust=False,
+                         threads=False, progress=False, group_by="ticker")
+        if isinstance(df.columns, pd.MultiIndex):
+            df = df["^JKSE"]
+        c = df["Close"].dropna()
+        harga, prev = float(c.iloc[-1]), float(c.iloc[-2])
+        e20, e50 = float(ema(c, 20).iloc[-1]), float(ema(c, 50).iloc[-1])
+        if harga > e20 > e50:
+            tren = "🟢 tren naik"
+        elif harga < e20 < e50:
+            tren = "🔴 tren turun"
+        else:
+            tren = "🟡 sideways"
+        return {"harga": harga, "chg": (harga / prev - 1) * 100, "tren": tren}
+    except Exception:
+        return None
+
+
+def teks_ihsg(ih):
+    if not ih:
+        return ""
+    t = f"📊 IHSG {rupiah(ih['harga'])} ({ih['chg']:+.1f}%) · {ih['tren']}"
+    if "turun" in ih["tren"]:
+        t += " — market lagi lemah, hati-hati"
+    return t
 
 
 # ---------------------------------------------------------------- berita
@@ -344,7 +424,7 @@ def _pecah(teks, maks=3900):
     return hasil
 
 
-def format_sinyal(s, d1_info, perubahan, nilai_hari):
+def format_sinyal(s, d1_info, perubahan, nilai_hari, ihsg=None):
     kuat = s["skor"] == 5
     judul = "🟢🟢 SINYAL KUAT" if kuat else "🟢 SINYAL HIJAU"
     baris = [f"<b>{judul} ({s['skor']}/5) — {s['kode']} · {s['tf']}</b>",
@@ -359,6 +439,8 @@ def format_sinyal(s, d1_info, perubahan, nilai_hari):
         baris.append(f"🎯 Patokan: entry ~{rupiah(rp['entry'])} | SL {rupiah(rp['sl'])} "
                      f"({pct(rp['sl']):.1f}%) | TP1 {rupiah(rp['tp1'])} ({pct(rp['tp1']):+.1f}%) | "
                      f"TP2 {rupiah(rp['tp2'])} ({pct(rp['tp2']):+.1f}%)")
+    if ihsg:
+        baris.append(teks_ihsg(ihsg))
     fmt = "%d/%m %H:%M" if s["tf"] == "H1" else "%d/%m"
     baris.append(f"<i>Candle {s['waktu_bar']:{fmt}} · data telat ±15 menit, cek Stockbit dulu.</i>")
     return "\n".join(baris)
@@ -399,6 +481,7 @@ class Engine:
     def scan(self):
         cfg = self.cfg
         self.refresh_d1()
+        self.ihsg = kondisi_ihsg()
         if not self.d1:
             log("Tidak ada data D1. Cek koneksi internet.")
             return []
@@ -430,13 +513,14 @@ class Engine:
                 info_rame[k] = alasan
         log(f"Saham rame: {len(info_rame)} (berita: {len(berita)})")
 
-        hasil = []
+        hasil, hasil_d1 = [], []
         skor_d1 = {}
         if "D1" in cfg["timeframe"] or "H1" in cfg["timeframe"]:
             for k in stat:
                 try:
                     s = nilai_saham(k, self.d1[k], "D1", cfg, info_rame)
                     skor_d1[k] = s["skor"]
+                    hasil_d1.append(s)
                     if "D1" in cfg["timeframe"]:
                         hasil.append(s)
                 except Exception:
@@ -450,6 +534,9 @@ class Engine:
                 except Exception:
                     continue
 
+        self.hasil_d1 = sorted(hasil_d1, key=lambda s: (s["skor"], stat[s["kode"]]["nilai"]),
+                               reverse=True)
+        self.stat = stat
         self.terakhir = {"likuid": len(stat), "rame": len(info_rame), "berita": len(berita),
                          "kandidat": sorted(hasil, key=lambda s: (s["skor"], stat[s["kode"]]["nilai"]),
                                             reverse=True)[:5]}
@@ -467,18 +554,26 @@ def jalankan_scan(engine, cfg, ringkasan=False):
             else f"{s['kode']}|D1|{s['waktu_bar']:%Y-%m-%d}"
         lama = st.get(kunci + "|skor")
         # Kirim kalau belum pernah, atau skornya naik (4 -> 5)
-        if lama is not None and int(lama[-1]) >= s["skor"]:
+        if lama is not None and int(lama.split("#")[1]) >= s["skor"]:
             continue
         if baru >= cfg["maks_sinyal_per_scan"]:
             dilewati.append(f"{s['kode']} {s['tf']} ({s['skor']}/5)")
-            st[kunci + "|skor"] = f"{datetime.now(WIB).isoformat()}#{s['skor']}"
+            st[kunci + "|skor"] = f"{datetime.now(WIB).isoformat()}#{s['skor']}#{s['harga']:.0f}"
             continue
-        teks = format_sinyal(s, d1skor, stt["chg"], stt["nilai"])
+        teks = format_sinyal(s, d1skor, stt["chg"], stt["nilai"], getattr(engine, "ihsg", None))
         kirim_telegram(cfg, teks)
-        st[kunci + "|skor"] = f"{datetime.now(WIB).isoformat()}#{s['skor']}"
+        st[kunci + "|skor"] = f"{datetime.now(WIB).isoformat()}#{s['skor']}#{s['harga']:.0f}"
         baru += 1
     if dilewati:
         kirim_telegram(cfg, "📋 <b>Sinyal lain (belum dirinci):</b> " + ", ".join(dilewati))
+    now = datetime.now(WIB)
+    hari = f"{now:%Y-%m-%d}"
+    if now.weekday() < 5 and now.hour < 10 and f"PAGI|{hari}" not in st:
+        kirim_watchlist_pagi(engine, cfg)
+        st[f"PAGI|{hari}"] = now.isoformat()
+    if now.weekday() < 5 and (now.hour, now.minute) >= (15, 50) and f"SORE|{hari}" not in st:
+        kirim_rekap_sore(engine, cfg, st, hari)
+        st[f"SORE|{hari}"] = now.isoformat()
     simpan_state(st)
     log(f"Scan selesai: {len(sinyal)} lolos, {baru} sinyal baru dikirim")
     if ringkasan or (cfg.get("kirim_ringkasan_tiap_scan") and baru == 0):
@@ -494,6 +589,50 @@ def jalankan_scan(engine, cfg, ringkasan=False):
                 baris.append(f"• {s['kode']} {s['tf']} — {s['skor']}/5 "
                              f"(kurang: {html.escape(', '.join(belum)[:80]) or '-'})")
         kirim_telegram(cfg, "\n".join(baris))
+
+
+def kirim_watchlist_pagi(engine, cfg):
+    kandidat = [s for s in getattr(engine, "hasil_d1", []) if s["skor"] >= 3][:10]
+    baris = [f"☀️ <b>Watchlist pagi {datetime.now(WIB):%d/%m}</b>"]
+    if getattr(engine, "ihsg", None):
+        baris.append(teks_ihsg(engine.ihsg))
+    if not kandidat:
+        baris.append("Belum ada saham dengan skor D1 ≥ 3/5. Tunggu sinyal H1.")
+    else:
+        baris.append("Saham yang setup harian-nya paling bagus, pantau buat entry:")
+        for s in kandidat:
+            belum = [x.split(" (")[0] for ok, x in s["poin"] if not ok]
+            baris.append(f"• <b>{s['kode']}</b> {rupiah(s['harga'])} — {s['skor']}/5"
+                         + (f" (kurang: {html.escape(', '.join(belum))[:70]})" if belum else " ✅ lengkap"))
+    kirim_telegram(cfg, "\n".join(baris))
+
+
+def kirim_rekap_sore(engine, cfg, st, hari):
+    data = []
+    for k, v in st.items():
+        if not k.endswith("|skor") or not v.startswith(hari):
+            continue
+        bag = v.split("#")
+        if len(bag) < 3:
+            continue
+        kode, tf = k.split("|")[0], k.split("|")[1]
+        df = engine.d1.get(kode)
+        if df is None:
+            continue
+        awal, akhir = float(bag[2]), float(df["Close"].iloc[-1])
+        data.append((kode, tf, int(bag[1]), awal, akhir, round((akhir / awal - 1) * 100, 1)))
+    baris = [f"🌇 <b>Rekap sinyal {datetime.now(WIB):%d/%m}</b>"]
+    if getattr(engine, "ihsg", None):
+        baris.append(teks_ihsg(engine.ihsg))
+    if not data:
+        baris.append("Hari ini tidak ada sinyal.")
+    else:
+        naik = sum(1 for d in data if d[5] > 0)
+        baris.append(f"{len(data)} sinyal · {naik} naik · {len(data) - naik} turun/flat")
+        for kode, tf, skor, awal, akhir, pct in sorted(data, key=lambda d: d[5], reverse=True)[:20]:
+            ikon = "🟢" if pct > 0 else ("🔴" if pct < 0 else "⚪")
+            baris.append(f"{ikon} {kode} {tf} ({skor}/5): {rupiah(awal)} → {rupiah(akhir)} ({pct:+.1f}%)")
+    kirim_telegram(cfg, "\n".join(baris))
 
 
 def jam_bursa(now):
