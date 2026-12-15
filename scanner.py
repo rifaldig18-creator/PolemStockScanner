@@ -450,12 +450,15 @@ class Engine:
                 except Exception:
                     continue
 
+        self.terakhir = {"likuid": len(stat), "rame": len(info_rame), "berita": len(berita),
+                         "kandidat": sorted(hasil, key=lambda s: (s["skor"], stat[s["kode"]]["nilai"]),
+                                            reverse=True)[:5]}
         lolos = [s for s in hasil if s["skor"] >= cfg["skor_minimal"]]
         lolos.sort(key=lambda s: (s["skor"], stat[s["kode"]]["nilai"]), reverse=True)
         return [(s, skor_d1.get(s["kode"]), stat[s["kode"]]) for s in lolos]
 
 
-def jalankan_scan(engine, cfg):
+def jalankan_scan(engine, cfg, ringkasan=False):
     st = muat_state()
     sinyal = engine.scan()
     baru, dilewati = 0, []
@@ -478,8 +481,19 @@ def jalankan_scan(engine, cfg):
         kirim_telegram(cfg, "📋 <b>Sinyal lain (belum dirinci):</b> " + ", ".join(dilewati))
     simpan_state(st)
     log(f"Scan selesai: {len(sinyal)} lolos, {baru} sinyal baru dikirim")
-    if cfg.get("kirim_ringkasan_tiap_scan") and baru == 0:
-        kirim_telegram(cfg, f"🔎 Scan {datetime.now(WIB):%H:%M} selesai, belum ada sinyal baru.")
+    if ringkasan or (cfg.get("kirim_ringkasan_tiap_scan") and baru == 0):
+        t = getattr(engine, "terakhir", None) or {}
+        baris = [f"🔎 <b>Scan {datetime.now(WIB):%d/%m %H:%M} selesai</b>",
+                 f"Saham likuid: {t.get('likuid', 0)} · lagi rame: {t.get('rame', 0)} · "
+                 f"masuk berita: {t.get('berita', 0)}",
+                 f"Sinyal baru: {baru}"]
+        if t.get("kandidat"):
+            baris.append("\n<b>Paling dekat ke sinyal:</b>")
+            for s in t["kandidat"]:
+                belum = [x.split(" (")[0] for ok, x in s["poin"] if not ok]
+                baris.append(f"• {s['kode']} {s['tf']} — {s['skor']}/5 "
+                             f"(kurang: {html.escape(', '.join(belum)[:80]) or '-'})")
+        kirim_telegram(cfg, "\n".join(baris))
 
 
 def jam_bursa(now):
@@ -536,11 +550,11 @@ def main():
         if not jam_bursa(datetime.now(WIB)) and not a.paksa:
             log("Di luar jam bursa, scan dilewati.")
             return
-        return jalankan_scan(Engine(cfg), cfg)
+        return jalankan_scan(Engine(cfg), cfg, ringkasan=a.paksa)
 
     engine = Engine(cfg)
     if a.sekali:
-        return jalankan_scan(engine, cfg)
+        return jalankan_scan(engine, cfg, ringkasan=True)
 
     kirim_telegram(cfg, "🚀 <b>Polem Stock Scanner</b> aktif. Scan tiap "
                         f"{cfg['interval_scan_menit']} menit selama jam bursa.")
