@@ -3,12 +3,33 @@
 Engine ini scan saham IDX di timeframe **D1 dan H1**, nilai pakai checklist 5 poin,
 lalu kirim sinyal ke Telegram kalau skornya 4/5 (hijau) atau 5/5 (kuat).
 
-## Checklist 5 poin
-1. **Volume meledak** — volume candle terakhir ≥ 2x rata-rata 20 candle.
-2. **Pembeli pegang kendali** — H1: harga di atas VWAP hari ini & EMA9 > EMA21. D1: harga di atas EMA50 & EMA9 > EMA21.
-3. **Momentum** — RSI 50–75 dan sedang naik.
-4. **Breakout** — harga tembus high 20 candle sebelumnya.
-5. **Lagi rame** — masuk top 30 nilai transaksi, naik ≥ 4% hari ini, atau muncul di berita 24 jam terakhir.
+## Checklist 5 poin (4/5 = 🟢 hijau, 5/5 = 🟢🟢 kuat)
+1. **📰 Katalis** — saham disebut di berita, masuk narasi yang lagi aktif (misal Haji Isam/Amran, emas, nikel), atau ada aksi korporasi (right issue, buyback, akuisisi, dividen, tender offer, stock split, dll).
+2. **🔥 Volume meledak** — volume ≥ 2x rata-rata 20 candle.
+3. **💰 Uang masuk** — top 30 nilai transaksi atau naik ≥ 4% hari ini.
+4. **🚀 Breakout** — tembus high 20 candle sebelumnya.
+5. **📈 Tren timeframe** — di atas VWAP (H1) / EMA50 (D1), EMA9 > EMA21, RSI 50–80.
+
+## Alert yang dikirim ke Telegram
+- **🟢 Sinyal hijau/kuat** — checklist + "Kenapa rame" (link berita) + kondisi IHSG + patokan entry/SL/TP.
+- **🚨 Radar narasi** — begitu ada berita soal tokoh/grup/tema, langsung dikirim daftar saham terkaitnya + naik/turun hari ini.
+- **🏢 Aksi korporasi** — berita right issue, buyback, akuisisi, dividen, RUPSLB, kontrak baru, masuk indeks, UMA/suspensi.
+- **🆕 Radar IPO** — berita IPO/calon emiten/penjamin emisi + checklist yang perlu dicek sebelum ikut IPO.
+- **🔔 Saham baru tercatat** — kode baru muncul di bursa.
+- **🚀 Saham terbang ≥7%** — plus penjelasan kenapa naik (berita/narasi/aksi korporasi) atau "tanpa berita".
+- **🕵️ Radar gorengan/bandar** — dicek di SEMUA saham: volume anomali (≥5x), nyaris ARA, akumulasi senyap (volume naik tapi harga masih datar).
+- **☀️ Watchlist pagi**, **🌇 Rekap sore**, dan **📰 Radar berita** jam 06:00 & 19:00 WIB.
+
+## Tambah narasi sendiri
+Edit `narasi.json` (di GitHub: klik file → ikon pensil). Contoh:
+```
+"Tokoh X": {"kata": ["tokoh x", "grup x"], "saham": ["AAAA", "BBBB"]}
+```
+
+## Batasan (jujur)
+- Data gratis: harga telat ±15 menit, jadwal GitHub bisa molor 5–15 menit.
+- Broker summary / bandarmologi dan antrian bid-offer TIDAK tersedia gratis. Itu tetap cek manual di Stockbit.
+- Berita dibaca dari judul (Google News, CNBC). Kalau judul nggak nyebut kode saham, bisa kelewat.
 
 Filter dasar: rata-rata nilai transaksi ≥ Rp5 miliar dan harga ≥ 60. Semua angka bisa diubah di `config.json`.
 
@@ -48,7 +69,7 @@ selalu diprioritaskan.
 ## Catatan penting
 - Data harga gratis dari Yahoo Finance **telat ±10–15 menit**. Selalu cek chart realtime di Stockbit sebelum eksekusi.
 - Patokan entry/SL/TP di pesan dihitung otomatis (SL di bawah low 3 candle terakhir, TP 1,5R dan 3R). Itu patokan, bukan saran.
-- Sinyal yang sama tidak dikirim dua kali, kecuali skornya naik dari 4 ke 5.
+- Sinyal/berita yang sama tidak dikirim dua kali (sinyal dikirim ulang hanya kalau skornya naik dari 4 ke 5).
 - Sinyal adalah alat bantu nyaring saham, bukan jaminan naik. Keputusan beli/jual tetap di lu.
 
 ---

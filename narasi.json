@@ -1,0 +1,7 @@
+{
+  "_cara_pakai": "Tambah narasi sendiri di bawah. 'kata' = kata kunci di judul berita (huruf kecil), 'saham' = kode saham yang ikut gerak. Narasi bawaan (Haji Isam, Prajogo, Bakrie, emas, nikel, dll) sudah ada di engine; kalau namanya sama, yang di file ini yang dipakai.",
+  "Contoh - hapus atau ganti": {
+    "kata": ["kata kunci satu", "kata kunci dua"],
+    "saham": []
+  }
+}

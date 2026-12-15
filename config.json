@@ -3,20 +3,38 @@
   "telegram_chat_id": "",
   "skor_minimal": 4,
   "interval_scan_menit": 10,
-  "timeframe": ["D1", "H1"],
+  "timeframe": [
+    "D1",
+    "H1"
+  ],
   "nilai_transaksi_min_miliar": 5,
   "harga_min": 60,
   "kali_volume": 2.0,
   "rsi_min": 50,
-  "rsi_max": 75,
+  "rsi_max": 80,
   "bar_breakout": 20,
   "top_nilai_dianggap_rame": 30,
   "naik_persen_dianggap_rame": 4.0,
   "maks_sinyal_per_scan": 10,
   "kirim_ringkasan_tiap_scan": false,
   "sumber_berita_rss": [
-    "https://news.google.com/rss/search?q=saham+IHSG&hl=id&gl=ID&ceid=ID:id",
-    "https://news.google.com/rss/search?q=emiten+saham+hari+ini&hl=id&gl=ID&ceid=ID:id",
     "https://www.cnbcindonesia.com/market/rss"
+  ],
+  "naik_persen_alert": 7.0,
+  "query_berita": [
+    "saham",
+    "IHSG hari ini",
+    "emiten",
+    "saham melesat",
+    "saham ARA",
+    "aksi korporasi emiten",
+    "right issue saham",
+    "akuisisi emiten",
+    "buyback saham",
+    "keterbukaan informasi BEI",
+    "IPO saham BEI",
+    "jadwal IPO saham",
+    "penjamin emisi IPO",
+    "saham konglomerat"
   ]
 }

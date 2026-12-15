@@ -69,15 +69,14 @@ KONFIG_DEFAULT = {
     "harga_min": 60,
     "kali_volume": 2.0,
     "rsi_min": 50,
-    "rsi_max": 75,
+    "rsi_max": 80,
     "bar_breakout": 20,
     "top_nilai_dianggap_rame": 30,
     "naik_persen_dianggap_rame": 4.0,
-    "sumber_berita_rss": [
-        "https://news.google.com/rss/search?q=saham+IHSG&hl=id&gl=ID&ceid=ID:id",
-        "https://news.google.com/rss/search?q=emiten+saham+hari+ini&hl=id&gl=ID&ceid=ID:id",
-        "https://www.cnbcindonesia.com/market/rss",
-    ],
+    "sumber_berita_rss": ["https://www.cnbcindonesia.com/market/rss"],
+    "naik_persen_alert": 7.0,
+    "gorengan_kali_volume": 5.0,
+    "gorengan_nilai_min_juta": 1000,
     "kirim_ringkasan_tiap_scan": False,
     "maks_sinyal_per_scan": 10,
 }
@@ -135,6 +134,9 @@ def bulat_atas(h):
 
 
 # ------------------------------------------------------------ daftar saham
+SAHAM_BARU = set()  # kode yang baru muncul di daftar (baru listing)
+
+
 def ambil_daftar_saham():
     """Daftar SEMUA saham BEI, digabung dari beberapa sumber, di-cache 7 hari."""
     # 1) file buatan lu sendiri (selalu diprioritaskan)
@@ -163,6 +165,10 @@ def ambil_daftar_saham():
     if len(semua) > 300:
         semua |= set(CADANGAN_SAHAM)
         kode = sorted(semua)
+        if os.path.exists(FILE_CACHE_IDX):
+            lama = set(_baca_kode(FILE_CACHE_IDX))
+            if len(lama) > 300:
+                SAHAM_BARU.update(semua - lama)
         with open(FILE_CACHE_IDX, "w", encoding="utf-8") as f:
             f.write("\n".join(kode))
         log(f"Daftar SEMUA saham BEI: {len(kode)} kode")
@@ -303,80 +309,210 @@ def teks_ihsg(ih):
     return t
 
 
-# ---------------------------------------------------------------- berita
-def ambil_berita(cfg, kode_valid):
-    """Return {kode: [judul, ...]} dari RSS 24 jam terakhir."""
-    hasil = {}
-    pola = [re.compile(r"\(([A-Z]{4})\)"),
-            re.compile(r"\b(?:saham|emiten|kode)\s+([A-Z]{4})\b", re.I)]
+# ------------------------------------------------------- radar berita & narasi
+# Peta narasi: kata kunci di berita -> saham yang biasanya ikut gerak.
+# Bisa ditambah/diubah sendiri lewat file narasi.json (lihat PANDUAN.md).
+NARASI_DEFAULT = {
+    "Haji Isam / Amran": {"kata": ["haji isam", "jhonlin", "amran"],
+                          "saham": ["JARR", "PGUN", "TEBE", "PACK", "BYAN", "FAST", "RANS"]},
+    "Prajogo Pangestu": {"kata": ["prajogo", "barito"],
+                         "saham": ["BREN", "CUAN", "TPIA", "BRPT", "PTRO", "CDIA"]},
+    "Grup Bakrie": {"kata": ["bakrie"],
+                    "saham": ["BUMI", "BRMS", "DEWA", "ENRG", "UNSP", "BNBR", "VKTR"]},
+    "Happy Hapsoro": {"kata": ["hapsoro", "happy hapsoro"], "saham": ["RAJA", "RATU"]},
+    "Aguan / Agung Sedayu": {"kata": ["aguan", "agung sedayu", "pik 2", "pik2"],
+                             "saham": ["PANI", "CBDK"]},
+    "Boy Thohir / Adaro": {"kata": ["boy thohir", "garibaldi thohir", "adaro", "alamtri"],
+                           "saham": ["ADRO", "AADI", "ADMR"]},
+    "MNC / Hary Tanoe": {"kata": ["hary tanoe", "mnc group"],
+                         "saham": ["MNCN", "BMTR", "BHIT", "KPIG", "IPTV"]},
+    "Grup Salim": {"kata": ["grup salim", "anthoni salim"], "saham": ["INDF", "ICBP", "DNET"]},
+    "Sinar Mas": {"kata": ["sinar mas", "sinarmas"], "saham": ["INKP", "TKIM", "SMAR", "DSSA"]},
+    "Lippo": {"kata": ["lippo", "riady"], "saham": ["LPKR", "LPCK", "SILO", "MLPL"]},
+    "Emtek": {"kata": ["emtek", "sariaatmadja"], "saham": ["EMTK", "SCMA", "BUKA"]},
+    "Danantara / BUMN": {"kata": ["danantara", "bumn"],
+                         "saham": ["BBRI", "BMRI", "BBNI", "BBTN", "TLKM", "PGAS", "PTBA",
+                                   "ANTM", "TINS", "SMGR", "JSMR"]},
+    "Emas": {"kata": ["harga emas", "emas dunia", "tambang emas"],
+             "saham": ["ANTM", "MDKA", "BRMS", "PSAB", "ARCI", "HRTA", "AMMN"]},
+    "Nikel / Baterai EV": {"kata": ["nikel", "baterai", "kendaraan listrik", "smelter"],
+                           "saham": ["INCO", "NCKL", "MBMA", "ANTM", "VKTR"]},
+    "Batubara": {"kata": ["batu bara", "batubara", "newcastle"],
+                 "saham": ["ADRO", "PTBA", "ITMG", "BUMI", "HRUM", "INDY", "BYAN"]},
+    "Sawit / CPO": {"kata": ["cpo", "sawit", "biodiesel", "b40", "b50"],
+                    "saham": ["AALI", "LSIP", "SSMS", "DSNG", "TAPG", "SGRO", "JARR"]},
+    "Data center / AI": {"kata": ["data center", "pusat data", "kecerdasan buatan"],
+                         "saham": ["DCII", "MTEL", "TLKM", "EMTK"]},
+    "Suku bunga BI": {"kata": ["bi rate", "suku bunga acuan", "pemangkasan suku bunga"],
+                      "saham": ["BBRI", "BMRI", "BBCA", "BSDE", "CTRA", "PWON", "SMRA"]},
+}
+
+AKSI_KORPORASI = {
+    "Right issue": ["right issue", "rights issue", "hmetd"],
+    "Private placement": ["private placement", "pmthmetd", "tanpa hmetd"],
+    "Stock split": ["stock split", "pemecahan saham"],
+    "Buyback": ["buyback", "buy back", "pembelian kembali saham"],
+    "Dividen": ["dividen"],
+    "Akuisisi": ["akuisisi", "mengakuisisi", "diakuisisi", "caplok", "ambil alih", "pengambilalihan"],
+    "Tender offer": ["tender offer", "penawaran tender"],
+    "Merger": ["merger", "penggabungan usaha"],
+    "RUPSLB": ["rupslb", "rups luar biasa"],
+    "Kontrak / proyek baru": ["kontrak baru", "proyek baru", "teken kontrak", "kantongi kontrak"],
+    "Kinerja melonjak": ["laba melonjak", "laba melesat", "laba naik", "laba bersih naik",
+                         "pendapatan melonjak", "kinerja moncer"],
+    "Masuk indeks": ["msci", "ftse", "lq45", "idx80", "masuk indeks"],
+    "UMA / suspensi": ["unusual market activity", " uma ", "suspensi", "disuspensi", "gembok"],
+}
+
+KATA_IPO = ["ipo", "penawaran umum perdana", "bookbuilding", "book building",
+            "pencatatan perdana", "listing perdana", "calon emiten", "e-ipo", "penjamin emisi"]
+
+KATA_PASAR = ["saham", "emiten", "ihsg", "bursa", "tbk", "ipo", "dividen", "investor"]
+
+QUERY_BERITA_DEFAULT = [
+    "saham", "IHSG hari ini", "emiten", "saham melesat", "saham ARA",
+    "aksi korporasi emiten", "right issue saham", "akuisisi emiten", "buyback saham",
+    "keterbukaan informasi BEI", "IPO saham BEI", "jadwal IPO saham", "penjamin emisi IPO",
+    "saham konglomerat",
+]
+
+
+def muat_narasi():
+    narasi = {k: dict(v) for k, v in NARASI_DEFAULT.items()}
+    path = os.path.join(FOLDER, "narasi.json")
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                for nama, isi in json.load(f).items():
+                    if isinstance(isi, dict) and isi.get("kata"):
+                        narasi[nama] = {"kata": [x.lower() for x in isi["kata"]],
+                                        "saham": [x.upper() for x in isi.get("saham", [])]}
+        except Exception as e:
+            log(f"narasi.json tidak terbaca: {e}")
+    return narasi
+
+
+def _url_gnews(q):
+    from urllib.parse import quote_plus
+    return (f"https://news.google.com/rss/search?q={quote_plus(q + ' when:1d')}"
+            "&hl=id&gl=ID&ceid=ID:id")
+
+
+def radar_berita(cfg, kode_valid, narasi):
+    """Ambil berita 24 jam terakhir dari banyak sumber, lalu tandai:
+    saham yang disebut, narasi yang aktif, aksi korporasi, dan berita IPO."""
+    urls = list(cfg.get("sumber_berita_rss", []))
+    urls += [_url_gnews(q) for q in cfg.get("query_berita", QUERY_BERITA_DEFAULT)]
+    urls += [_url_gnews("saham " + isi["kata"][0]) for isi in narasi.values()]
     batas = datetime.now(WIB) - timedelta(hours=24)
-    for url in cfg["sumber_berita_rss"]:
+    items, dilihat = [], set()
+    for url in dict.fromkeys(urls):
         try:
             r = requests.get(url, headers=UA, timeout=15)
             root = ET.fromstring(r.content)
         except Exception:
             continue
-        for item in root.iter("item"):
-            judul = (item.findtext("title") or "").strip()
-            tgl = item.findtext("pubDate")
+        for it in root.iter("item"):
+            judul = html.unescape((it.findtext("title") or "").strip())
+            kunci = re.sub(r"\W+", "", judul.lower())[:120]
+            if not judul or kunci in dilihat:
+                continue
+            tgl = it.findtext("pubDate")
             try:
                 if tgl and parsedate_to_datetime(tgl) < batas:
                     continue
             except Exception:
                 pass
-            teks = judul + " " + (item.findtext("description") or "")
-            ketemu = set()
-            for p in pola:
-                ketemu.update(m.upper() for m in p.findall(teks))
-            for k in ketemu & kode_valid:
-                hasil.setdefault(k, [])
-                if judul not in hasil[k]:
-                    hasil[k].append(judul)
-    return hasil
+            dilihat.add(kunci)
+            items.append(_analisa_judul(judul, it.findtext("link") or "", kode_valid, narasi))
+        time.sleep(0.2)
+
+    per_kode, per_narasi = {}, {}
+    for it in items:
+        for k in it["kode"]:
+            per_kode.setdefault(k, []).append(it)
+        for n in it["narasi"]:
+            per_narasi.setdefault(n, []).append(it)
+    return {"items": items, "per_kode": per_kode, "per_narasi": per_narasi,
+            "ipo": [it for it in items if it["ipo"]]}
+
+
+def _analisa_judul(judul, link, kode_valid, narasi):
+    low = " " + judul.lower() + " "
+    kode = set(re.findall(r"\(([A-Z]{4})\)", judul))
+    if any(k in low for k in KATA_PASAR):
+        kode |= set(re.findall(r"\b([A-Z]{4})\b", judul))
+    kode &= kode_valid
+    nar = {n for n, isi in narasi.items() if any(k in low for k in isi["kata"])}
+    aksi = {a for a, kata in AKSI_KORPORASI.items() if any(k in low for k in kata)} if kode else set()
+    ipo = any(k in low for k in KATA_IPO)
+    return {"judul": judul, "link": link, "kode": kode, "narasi": nar, "aksi": aksi, "ipo": ipo}
+
+
+def katalis_saham(kode, radar, narasi):
+    """Alasan berita/narasi untuk satu saham (list teks pendek)."""
+    if not radar:
+        return []
+    alasan = []
+    berita = radar["per_kode"].get(kode, [])
+    aksi = sorted({a for it in berita for a in it["aksi"]})
+    if aksi:
+        alasan.append("aksi korporasi: " + ", ".join(aksi))
+    for n, isi in narasi.items():
+        if kode in isi["saham"] and radar["per_narasi"].get(n):
+            alasan.append(f"narasi {n}")
+    if berita:
+        alasan.append(f"{len(berita)} berita: \"{berita[0]['judul'][:80]}\"")
+    return alasan
+
+
+def link_berita(items, maks=3):
+    out = []
+    for it in items[:maks]:
+        j = html.escape(it["judul"][:110])
+        out.append(f"• <a href=\"{html.escape(it['link'])}\">{j}</a>" if it["link"] else f"• {j}")
+    return out
 
 
 # ------------------------------------------------------- checklist 5 poin
-def nilai_saham(kode, df, tf, cfg, info_rame):
+def nilai_saham(kode, df, tf, cfg, info_rame, katalis):
     c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"]
     harga = float(c.iloc[-1])
     poin = []
 
-    # 1. Volume meledak
+    # 1. Katalis: berita / narasi / aksi korporasi
+    poin.append((bool(katalis), "📰 Katalis: " + ("; ".join(katalis) if katalis else "tidak ada")))
+
+    # 2. Volume meledak
     rata = float(v.iloc[-21:-1].mean())
     rasio = float(v.iloc[-1]) / rata if rata > 0 else 0
-    poin.append((rasio >= cfg["kali_volume"], f"Volume meledak ({rasio:.1f}x rata-rata)"))
+    poin.append((rasio >= cfg["kali_volume"], f"🔥 Volume meledak ({rasio:.1f}x rata-rata)"))
 
-    # 2. Tren / kendali pembeli
-    e9, e21 = float(ema(c, 9).iloc[-1]), float(ema(c, 21).iloc[-1])
-    if tf == "H1":
-        vw = vwap_hari_ini(df)
-        ok = harga > vw and e9 > e21
-        poin.append((ok, f"Di atas VWAP ({rupiah(vw)}) & EMA9 > EMA21"))
-    else:
-        e50 = float(ema(c, 50).iloc[-1])
-        ok = harga > e50 and e9 > e21
-        poin.append((ok, f"Di atas EMA50 ({rupiah(e50)}) & EMA9 > EMA21"))
+    # 3. Uang masuk: top nilai transaksi / top gainer
+    alasan = info_rame.get(kode, [])
+    poin.append((bool(alasan), "💰 Uang masuk: " + ("; ".join(alasan) if alasan else "belum")))
 
-    # 3. Momentum RSI
-    r = rsi(c)
-    r_now, r_prev = float(r.iloc[-1]), float(r.iloc[-2])
-    ok = cfg["rsi_min"] <= r_now <= cfg["rsi_max"] and r_now > r_prev
-    poin.append((ok, f"RSI {r_now:.0f} {'naik' if r_now > r_prev else 'turun'} "
-                     f"(zona {cfg['rsi_min']}-{cfg['rsi_max']})"))
-
-    # 4. Breakout
+    # 4. Momentum harga: breakout
     n = cfg["bar_breakout"]
     level = float(h.iloc[-n - 1:-1].max())
-    poin.append((harga > level, f"Breakout high {n} bar ({rupiah(level)})"))
+    poin.append((harga > level, f"🚀 Breakout high {n} candle ({rupiah(level)})"))
 
-    # 5. Katalis / lagi rame
-    alasan = info_rame.get(kode, [])
-    poin.append((bool(alasan), "Lagi rame: " + ("; ".join(alasan) if alasan else "tidak ada")))
+    # 5. Tren & RSI di timeframe ini
+    e9, e21 = float(ema(c, 9).iloc[-1]), float(ema(c, 21).iloc[-1])
+    if tf == "H1":
+        acuan, nama_acuan = vwap_hari_ini(df), "VWAP"
+    else:
+        acuan, nama_acuan = float(ema(c, 50).iloc[-1]), "EMA50"
+    r = rsi(c)
+    r_now, r_prev = float(r.iloc[-1]), float(r.iloc[-2])
+    ok = harga > acuan and e9 > e21 and cfg["rsi_min"] <= r_now <= cfg["rsi_max"]
+    poin.append((ok, f"📈 Tren {tf}: di atas {nama_acuan} ({rupiah(acuan)}), "
+                     f"EMA9{'>' if e9 > e21 else '<'}EMA21, RSI {r_now:.0f}"))
 
     skor = sum(1 for ok, _ in poin if ok)
 
     # Rencana trading (patokan, bukan saran)
-    sl = bulat_bawah(float(l.iloc[-3:].min())) - fraksi(harga)  # di bawah low 3 bar terakhir
+    sl = bulat_bawah(float(l.iloc[-3:].min())) - fraksi(harga)  # di bawah low 3 candle
     risiko = harga - sl
     rencana = None
     if risiko > 0:
@@ -424,7 +560,7 @@ def _pecah(teks, maks=3900):
     return hasil
 
 
-def format_sinyal(s, d1_info, perubahan, nilai_hari, ihsg=None):
+def format_sinyal(s, d1_info, perubahan, nilai_hari, ihsg=None, berita=None):
     kuat = s["skor"] == 5
     judul = "🟢🟢 SINYAL KUAT" if kuat else "🟢 SINYAL HIJAU"
     baris = [f"<b>{judul} ({s['skor']}/5) — {s['kode']} · {s['tf']}</b>",
@@ -439,6 +575,9 @@ def format_sinyal(s, d1_info, perubahan, nilai_hari, ihsg=None):
         baris.append(f"🎯 Patokan: entry ~{rupiah(rp['entry'])} | SL {rupiah(rp['sl'])} "
                      f"({pct(rp['sl']):.1f}%) | TP1 {rupiah(rp['tp1'])} ({pct(rp['tp1']):+.1f}%) | "
                      f"TP2 {rupiah(rp['tp2'])} ({pct(rp['tp2']):+.1f}%)")
+    if berita:
+        baris.append("🗞 <b>Kenapa rame:</b>")
+        baris += link_berita(berita, 2)
     if ihsg:
         baris.append(teks_ihsg(ihsg))
     fmt = "%d/%m %H:%M" if s["tf"] == "H1" else "%d/%m"
@@ -467,8 +606,34 @@ class Engine:
     def __init__(self, cfg):
         self.cfg = cfg
         self.kode = ambil_daftar_saham()
+        self.narasi = muat_narasi()
+        self.radar = None
         self.d1 = {}
         self.d1_waktu = None
+        self.info = {}
+
+    def jalankan_radar(self):
+        log("Radar berita, narasi, aksi korporasi & IPO ...")
+        self.radar = radar_berita(self.cfg, set(self.kode), self.narasi)
+        r = self.radar
+        log(f"  {len(r['items'])} berita · {len(r['per_kode'])} saham disebut · "
+            f"{len(r['per_narasi'])} narasi aktif · {len(r['ipo'])} berita IPO")
+
+    def harga(self, kode_list):
+        """{kode: {harga, chg, nilai}} — pakai data D1 kalau ada, kalau belum unduh singkat."""
+        kurang = [k for k in kode_list if k not in self.info]
+        if kurang:
+            for k, df in unduh(kurang, "1mo", "1d").items():
+                self._isi_info(k, df)
+        return {k: self.info[k] for k in kode_list if k in self.info}
+
+    def _isi_info(self, k, df):
+        try:
+            c = df["Close"]
+            self.info[k] = {"harga": float(c.iloc[-1]), "chg": (float(c.iloc[-1]) / float(c.iloc[-2]) - 1) * 100,
+                            "nilai": float(c.iloc[-1] * df["Volume"].iloc[-1])}
+        except Exception:
+            pass
 
     def refresh_d1(self, paksa=False):
         if not paksa and self.d1_waktu and datetime.now(WIB) - self.d1_waktu < timedelta(minutes=30):
@@ -476,6 +641,8 @@ class Engine:
         log(f"Unduh data D1 untuk {len(self.kode)} saham ...")
         self.d1 = unduh(self.kode, "1y", "1d")
         self.d1_waktu = datetime.now(WIB)
+        for k, df in self.d1.items():
+            self._isi_info(k, df)
         log(f"  dapat {len(self.d1)} saham")
 
     def scan(self):
@@ -497,8 +664,9 @@ class Engine:
                 stat[k] = {"chg": (harga / prev - 1) * 100, "nilai": float(nilai.iloc[-1])}
         log(f"Saham likuid: {len(stat)}")
 
-        # Siapa yang lagi rame?
-        berita = ambil_berita(cfg, set(self.kode))
+        # Uang masuk: top nilai transaksi & top gainer
+        if self.radar is None:
+            self.jalankan_radar()
         top = sorted(stat, key=lambda k: stat[k]["nilai"], reverse=True)[:cfg["top_nilai_dianggap_rame"]]
         info_rame = {}
         for k in stat:
@@ -507,18 +675,17 @@ class Engine:
                 alasan.append(f"top {top.index(k) + 1} nilai transaksi")
             if stat[k]["chg"] >= cfg["naik_persen_dianggap_rame"]:
                 alasan.append(f"top gainer {stat[k]['chg']:+.1f}%")
-            if k in berita:
-                alasan.append("berita: \"" + berita[k][0][:90] + "\"")
             if alasan:
                 info_rame[k] = alasan
-        log(f"Saham rame: {len(info_rame)} (berita: {len(berita)})")
+        katalis = {k: katalis_saham(k, self.radar, self.narasi) for k in stat}
+        log(f"Uang masuk: {len(info_rame)} saham · ada katalis: {sum(1 for v in katalis.values() if v)}")
 
         hasil, hasil_d1 = [], []
         skor_d1 = {}
         if "D1" in cfg["timeframe"] or "H1" in cfg["timeframe"]:
             for k in stat:
                 try:
-                    s = nilai_saham(k, self.d1[k], "D1", cfg, info_rame)
+                    s = nilai_saham(k, self.d1[k], "D1", cfg, info_rame, katalis[k])
                     skor_d1[k] = s["skor"]
                     hasil_d1.append(s)
                     if "D1" in cfg["timeframe"]:
@@ -530,14 +697,14 @@ class Engine:
             h1 = unduh(sorted(stat), "60d", "1h")
             for k, df in h1.items():
                 try:
-                    hasil.append(nilai_saham(k, df, "H1", cfg, info_rame))
+                    hasil.append(nilai_saham(k, df, "H1", cfg, info_rame, katalis.get(k, [])))
                 except Exception:
                     continue
 
         self.hasil_d1 = sorted(hasil_d1, key=lambda s: (s["skor"], stat[s["kode"]]["nilai"]),
                                reverse=True)
         self.stat = stat
-        self.terakhir = {"likuid": len(stat), "rame": len(info_rame), "berita": len(berita),
+        self.terakhir = {"likuid": len(stat), "rame": len(info_rame), "berita": len(self.radar["per_kode"]),
                          "kandidat": sorted(hasil, key=lambda s: (s["skor"], stat[s["kode"]]["nilai"]),
                                             reverse=True)[:5]}
         lolos = [s for s in hasil if s["skor"] >= cfg["skor_minimal"]]
@@ -547,7 +714,11 @@ class Engine:
 
 def jalankan_scan(engine, cfg, ringkasan=False):
     st = muat_state()
+    engine.jalankan_radar()
     sinyal = engine.scan()
+    kirim_alert_berita(engine, cfg, st)
+    kirim_saham_terbang(engine, cfg, st)
+    kirim_radar_gorengan(engine, cfg, st)
     baru, dilewati = 0, []
     for s, d1skor, stt in sinyal:
         kunci = f"{s['kode']}|{s['tf']}|{s['waktu_bar']:%Y-%m-%d %H}" if s["tf"] == "H1" \
@@ -560,7 +731,8 @@ def jalankan_scan(engine, cfg, ringkasan=False):
             dilewati.append(f"{s['kode']} {s['tf']} ({s['skor']}/5)")
             st[kunci + "|skor"] = f"{datetime.now(WIB).isoformat()}#{s['skor']}#{s['harga']:.0f}"
             continue
-        teks = format_sinyal(s, d1skor, stt["chg"], stt["nilai"], getattr(engine, "ihsg", None))
+        teks = format_sinyal(s, d1skor, stt["chg"], stt["nilai"], getattr(engine, "ihsg", None),
+                             (engine.radar or {}).get("per_kode", {}).get(s["kode"]))
         kirim_telegram(cfg, teks)
         st[kunci + "|skor"] = f"{datetime.now(WIB).isoformat()}#{s['skor']}#{s['harga']:.0f}"
         baru += 1
@@ -580,7 +752,7 @@ def jalankan_scan(engine, cfg, ringkasan=False):
         t = getattr(engine, "terakhir", None) or {}
         baris = [f"🔎 <b>Scan {datetime.now(WIB):%d/%m %H:%M} selesai</b>",
                  f"Saham likuid: {t.get('likuid', 0)} · lagi rame: {t.get('rame', 0)} · "
-                 f"masuk berita: {t.get('berita', 0)}",
+                 f"disebut di berita: {t.get('berita', 0)}",
                  f"Sinyal baru: {baru}"]
         if t.get("kandidat"):
             baris.append("\n<b>Paling dekat ke sinyal:</b>")
@@ -589,6 +761,177 @@ def jalankan_scan(engine, cfg, ringkasan=False):
                 baris.append(f"• {s['kode']} {s['tf']} — {s['skor']}/5 "
                              f"(kurang: {html.escape(', '.join(belum)[:80]) or '-'})")
         kirim_telegram(cfg, "\n".join(baris))
+
+
+def _baris_saham(kode, info, tanda=""):
+    if kode not in info:
+        return f"• {kode}{tanda}"
+    x = info[kode]
+    ikon = "🟢" if x["chg"] > 0 else ("🔴" if x["chg"] < 0 else "⚪")
+    return f"{ikon} <b>{kode}</b> {rupiah(x['harga'])} ({x['chg']:+.1f}%) · {miliar(x['nilai'])}{tanda}"
+
+
+def kirim_alert_berita(engine, cfg, st):
+    """Alert langsung: narasi yang lagi aktif, aksi korporasi, IPO, saham baru listing."""
+    r = engine.radar
+    if not r:
+        return
+    sekarang = datetime.now(WIB).isoformat()
+
+    def baru(item):
+        k = "B|" + re.sub(r"\W+", "", item["judul"].lower())[:80]
+        if k in st:
+            return False
+        st[k] = sekarang
+        return True
+
+    # 1) Radar narasi
+    for nama, items in r["per_narasi"].items():
+        segar = [it for it in items if baru(dict(it, judul="N" + nama + it["judul"]))]
+        if not segar:
+            continue
+        saham = engine.narasi[nama]["saham"]
+        info = engine.harga(saham)
+        urut = sorted(saham, key=lambda k: info.get(k, {}).get("chg", -99), reverse=True)
+        teks = [f"🚨 <b>RADAR NARASI: {html.escape(nama)}</b>",
+                f"{len(items)} berita 24 jam terakhir ({len(segar)} baru):"]
+        teks += link_berita(segar, 3)
+        teks.append("\n<b>Saham terkait:</b>")
+        teks += [_baris_saham(k, info) for k in urut]
+        teks.append("<i>Narasi bisa sudah 'priced in'. Cek chart & antrian di Stockbit.</i>")
+        kirim_telegram(cfg, "\n".join(teks))
+
+    # 2) Aksi korporasi
+    aksi = [it for it in r["items"] if it["aksi"] and baru(dict(it, judul="A" + it["judul"]))]
+    if aksi:
+        kode = sorted({k for it in aksi for k in it["kode"]})
+        info = engine.harga(kode)
+        teks = ["🏢 <b>AKSI KORPORASI / BERITA EMITEN</b>"]
+        for it in aksi[:10]:
+            teks.append(f"\n<b>{', '.join(sorted(it['kode']))}</b> — {', '.join(sorted(it['aksi']))}")
+            teks += link_berita([it], 1)
+            teks += [_baris_saham(k, info) for k in sorted(it["kode"])]
+        kirim_telegram(cfg, "\n".join(teks))
+
+    # 3) IPO
+    ipo = [it for it in r["ipo"] if baru(dict(it, judul="I" + it["judul"]))]
+    if ipo:
+        teks = ["🆕 <b>RADAR IPO</b> — berita IPO / calon emiten 24 jam terakhir:"]
+        teks += link_berita(ipo, 8)
+        teks.append("\n<b>Cek sebelum ikut IPO:</b> prospektus & jadwal di e-ipo.co.id · siapa penjamin "
+                    "emisi (rekam jejak IPO sebelumnya) · pemegang saham & direksi · dana IPO dipakai "
+                    "untuk apa · valuasi (PER/PBV) vs emiten sejenis · jumlah saham beredar (free float).")
+        kirim_telegram(cfg, "\n".join(teks))
+
+    # 4) Kode saham baru muncul di bursa
+    baru_listing = sorted(k for k in SAHAM_BARU if f"LIST|{k}" not in st)
+    if baru_listing:
+        info = engine.harga(baru_listing)
+        teks = ["🔔 <b>SAHAM BARU TERCATAT DI BURSA</b>"]
+        for k in baru_listing:
+            teks.append(_baris_saham(k, info))
+            teks += link_berita(r["per_kode"].get(k, []), 2)
+            st[f"LIST|{k}"] = sekarang
+        kirim_telegram(cfg, "\n".join(teks))
+
+
+def kirim_saham_terbang(engine, cfg, st):
+    """Saham naik tinggi hari ini: kirim + jelaskan kenapa (berita/narasi/aksi korporasi)."""
+    batas = cfg.get("naik_persen_alert", 7.0)
+    hari = f"{datetime.now(WIB):%Y-%m-%d}"
+    terbang = [(k, x) for k, x in engine.info.items()
+               if x["chg"] >= batas and x["nilai"] >= 1e9 and f"TERBANG|{k}|{hari}" not in st]
+    if not terbang:
+        return
+    terbang.sort(key=lambda kx: kx[1]["chg"], reverse=True)
+    teks = [f"🚀 <b>SAHAM TERBANG ≥{batas:.0f}% HARI INI</b> — kenapa naik?"]
+    for k, x in terbang[:12]:
+        st[f"TERBANG|{k}|{hari}"] = datetime.now(WIB).isoformat()
+        alasan = katalis_saham(k, engine.radar, engine.narasi)
+        teks.append("\n" + _baris_saham(k, engine.info))
+        if alasan:
+            teks.append("   ↳ " + html.escape("; ".join(alasan)))
+            teks += link_berita((engine.radar or {}).get("per_kode", {}).get(k, []), 1)
+        else:
+            teks.append("   ↳ belum ketemu berita — bisa teknikal/bandar, waspada gorengan")
+    kirim_telegram(cfg, "\n".join(teks))
+
+
+def batas_ara(harga_kemarin):
+    """Batas auto reject atas BEI (persen)."""
+    if harga_kemarin <= 200:
+        return 35.0
+    if harga_kemarin <= 5000:
+        return 25.0
+    return 20.0
+
+
+def kirim_radar_gorengan(engine, cfg, st):
+    """Cek SEMUA saham (termasuk yang kecil): volume anomali, nyaris ARA, akumulasi senyap."""
+    hari = f"{datetime.now(WIB):%Y-%m-%d}"
+    min_nilai = cfg.get("gorengan_nilai_min_juta", 1000) * 1e6
+    kali = cfg.get("gorengan_kali_volume", 5.0)
+    temuan = []
+    for k, df in engine.d1.items():
+        try:
+            c, v = df["Close"], df["Volume"]
+            if len(c) < 30:
+                continue
+            harga, kemarin = float(c.iloc[-1]), float(c.iloc[-2])
+            chg = (harga / kemarin - 1) * 100
+            nilai = harga * float(v.iloc[-1])
+            rata = float(v.iloc[-21:-1].mean())
+            rasio = float(v.iloc[-1]) / rata if rata > 0 else 0
+            tanda = []
+            ara = batas_ara(kemarin)
+            if chg >= 0.8 * ara and nilai >= min_nilai / 2:
+                tanda.append(f"nyaris/kena ARA (batas {ara:.0f}%)")
+            if rasio >= kali and chg >= 2 and nilai >= min_nilai:
+                tanda.append(f"volume anomali {rasio:.0f}x")
+            v5, c5 = v.iloc[-5:], c.iloc[-5:]
+            rata_lama = float(v.iloc[-25:-5].mean())
+            rentang = (float(c5.max()) / float(c5.min()) - 1) * 100
+            chg5 = (harga / float(c.iloc[-6]) - 1) * 100
+            if (rata_lama > 0 and float(v5.mean()) >= 2 * rata_lama and rentang <= 6
+                    and -2 <= chg5 <= 4 and float((c5 * v5).mean()) >= min_nilai):
+                tanda.append(f"akumulasi senyap (vol 5 hari {float(v5.mean()) / rata_lama:.1f}x, harga datar)")
+            if tanda and f"GOR|{k}|{hari}" not in st:
+                temuan.append((k, chg, rasio, tanda))
+        except Exception:
+            continue
+    if not temuan:
+        return
+    temuan.sort(key=lambda t: (t[1], t[2]), reverse=True)
+    teks = ["🕵️ <b>RADAR GORENGAN / BANDAR</b> — gerakan nggak biasa:"]
+    for k, chg, rasio, tanda in temuan[:12]:
+        st[f"GOR|{k}|{hari}"] = datetime.now(WIB).isoformat()
+        teks.append("\n" + _baris_saham(k, engine.info))
+        teks.append("   ↳ " + "; ".join(tanda))
+        alasan = katalis_saham(k, engine.radar, engine.narasi)
+        teks.append("   ↳ " + (html.escape("; ".join(alasan)) if alasan else "tanpa berita — murni gerakan pasar/bandar"))
+    teks.append("\n<i>Gorengan bisa naik cepat & turun lebih cepat. Cek broker summary & antrian "
+                "di Stockbit, pakai SL ketat, jangan all-in.</i>")
+    kirim_telegram(cfg, "\n".join(teks))
+
+
+def jalankan_radar_saja(engine, cfg, ringkasan=False):
+    """Mode di luar jam bursa: cuma radar berita/narasi/aksi korporasi/IPO."""
+    st = muat_state()
+    engine.jalankan_radar()
+    kirim_alert_berita(engine, cfg, st)
+    simpan_state(st)
+    if ringkasan:
+        r = engine.radar
+        teks = [f"📰 <b>Radar berita {datetime.now(WIB):%d/%m %H:%M}</b>",
+                f"{len(r['items'])} berita · {len(r['per_kode'])} saham disebut · "
+                f"narasi aktif: {', '.join(r['per_narasi']) or '-'}"]
+        top = sorted(r["per_kode"].items(), key=lambda kv: len(kv[1]), reverse=True)[:8]
+        if top:
+            teks.append("\n<b>Paling sering disebut:</b>")
+            for k, items in top:
+                teks.append(f"• <b>{k}</b> ({len(items)} berita) — {html.escape(items[0]['judul'][:80])}")
+        kirim_telegram(cfg, "\n".join(teks))
+    log("Radar selesai.")
 
 
 def kirim_watchlist_pagi(engine, cfg):
@@ -687,8 +1030,8 @@ def main():
 
     if a.cron:
         if not jam_bursa(datetime.now(WIB)) and not a.paksa:
-            log("Di luar jam bursa, scan dilewati.")
-            return
+            log("Di luar jam bursa: jalankan radar berita saja.")
+            return jalankan_radar_saja(Engine(cfg), cfg)
         return jalankan_scan(Engine(cfg), cfg, ringkasan=a.paksa)
 
     engine = Engine(cfg)
