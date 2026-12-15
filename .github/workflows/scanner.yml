@@ -4,6 +4,9 @@ on:
   schedule:
     # Tiap 15 menit, Senin-Jumat, 09:00-16:45 WIB (jam di sini pakai UTC)
     - cron: "*/15 2-9 * * 1-5"
+    # Radar berita pagi 06:00 WIB & malam 19:00 WIB
+    - cron: "0 23 * * 0-4"
+    - cron: "0 12 * * 1-5"
   workflow_dispatch:   # tombol "Run workflow" buat jalanin manual
 
 permissions:
