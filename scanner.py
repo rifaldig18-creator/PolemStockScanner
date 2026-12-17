@@ -75,6 +75,7 @@ KONFIG_DEFAULT = {
     "naik_persen_dianggap_rame": 4.0,
     "sumber_berita_rss": ["https://www.cnbcindonesia.com/market/rss"],
     "naik_persen_alert": 7.0,
+    "ringkasan_hijau_merah": True,
     "gorengan_kali_volume": 5.0,
     "gorengan_nilai_min_juta": 1000,
     "kirim_ringkasan_tiap_scan": False,
@@ -719,6 +720,8 @@ def jalankan_scan(engine, cfg, ringkasan=False):
     kirim_alert_berita(engine, cfg, st)
     kirim_saham_terbang(engine, cfg, st)
     kirim_radar_gorengan(engine, cfg, st)
+    pagi = datetime.now(WIB).hour < 10 and f"PAGI|{datetime.now(WIB):%Y-%m-%d}" not in st
+    kirim_ringkasan_hijau_merah(engine, cfg, st, semua=pagi or ringkasan)
     baru, dilewati = 0, []
     for s, d1skor, stt in sinyal:
         kunci = f"{s['kode']}|{s['tf']}|{s['waktu_bar']:%Y-%m-%d %H}" if s["tf"] == "H1" \
@@ -914,11 +917,96 @@ def kirim_radar_gorengan(engine, cfg, st):
     kirim_telegram(cfg, "\n".join(teks))
 
 
+KATA_POSITIF = ["naik", "melesat", "melonjak", "menguat", "terbang", "meroket", "rekor", "ara",
+                "hijau", "rebound", "borong", "net buy", "diburu", "cuan", "laba", "untung",
+                "tumbuh", "ekspansi", "upgrade", "target harga", "rekomendasi beli", "buy"]
+KATA_NEGATIF = ["turun", "anjlok", "merosot", "melemah", "ambles", "ambrol", "terjun", "rontok",
+                "arb", "merah", "koreksi", "rugi", "boncos", "net sell", "dilepas", "lepas saham",
+                "jual saham", "divestasi", "gugatan", "digugat", "pailit", "pkpu", "gagal bayar",
+                "default", "delisting", "suspensi", "disuspensi", "uma", "downgrade",
+                "sell on news", "tekanan", "diperiksa", "tersangka", "kasus"]
+AKSI_POSITIF = {"Buyback", "Dividen", "Akuisisi", "Tender offer", "Kontrak / proyek baru",
+                "Kinerja melonjak", "Masuk indeks", "Stock split"}
+AKSI_NEGATIF = {"UMA / suspensi"}
+
+
+def _skor_judul(judul, aksi):
+    low = " " + re.sub(r"[^a-z0-9 ]", " ", judul.lower()) + " "
+    skor = sum(1 for k in KATA_POSITIF if f" {k} " in low or (len(k) > 4 and k in low))
+    skor -= sum(1 for k in KATA_NEGATIF if f" {k} " in low or (len(k) > 4 and k in low))
+    skor += len(aksi & AKSI_POSITIF) - 2 * len(aksi & AKSI_NEGATIF)
+    return skor
+
+
+def kirim_ringkasan_hijau_merah(engine, cfg, st, semua=False):
+    """Ringkasan pendek setelah alert: saham bagus (hijau) & saham jelek (merah) dipisah.
+    semua=True: pakai semua berita 24 jam; False: cuma saham yang ada berita baru."""
+    r = engine.radar
+    if not r or not cfg.get("ringkasan_hijau_merah", True):
+        return
+    sekarang = datetime.now(WIB).isoformat()
+    kandidat = {}  # kode -> {"skor", "alasan": [...]}
+
+    def tambah(kode, skor, alasan):
+        x = kandidat.setdefault(kode, {"skor": 0, "alasan": []})
+        x["skor"] += skor
+        if alasan and alasan not in x["alasan"]:
+            x["alasan"].append(alasan)
+
+    ada_baru = False
+    for it in r["items"]:
+        kunci = "D|" + re.sub(r"\W+", "", it["judul"].lower())[:80]
+        baru = kunci not in st
+        if baru:
+            st[kunci] = sekarang
+            ada_baru = ada_baru or bool(it["kode"] or it["narasi"])
+        if not (baru or semua):
+            continue
+        skor = _skor_judul(it["judul"], it["aksi"])
+        alasan = ", ".join(sorted(it["aksi"])) or re.sub(r"\s+-\s+[^-]+$", "", it["judul"])[:55]
+        for k in it["kode"]:
+            tambah(k, skor, alasan)
+        for n in it["narasi"]:
+            for k in engine.narasi[n]["saham"]:
+                tambah(k, 0, f"narasi {n}")
+    if not kandidat or not (ada_baru or semua):
+        return
+
+    info = engine.harga(sorted(kandidat))
+    hijau, merah = [], []
+    for k, x in kandidat.items():
+        chg = info.get(k, {}).get("chg")
+        total = x["skor"]
+        if chg is not None:
+            total += (2 if chg >= 5 else 1) if chg >= 1 else ((-2 if chg <= -5 else -1) if chg <= -1 else 0)
+        if total > 0:
+            hijau.append((k, total, chg, x["alasan"]))
+        elif total < 0:
+            merah.append((k, total, chg, x["alasan"]))
+
+    def baris(k, chg, alasan, ikon):
+        harga = f" {rupiah(info[k]['harga'])} ({chg:+.1f}%)" if k in info else ""
+        return f"{ikon} <b>{k}</b>{harga} — {html.escape('; '.join(alasan[:2]))[:90]}"
+
+    jam = f"{datetime.now(WIB):%d/%m %H:%M}"
+    if hijau:
+        hijau.sort(key=lambda t: (t[1], t[2] or 0), reverse=True)
+        teks = [f"🟢🟢 <b>RINGKASAN HIJAU</b> · {jam}", "Saham dengan berita/narasi positif:"]
+        teks += [baris(k, c, a, "🟢") for k, _, c, a in hijau[:15]]
+        kirim_telegram(cfg, "\n".join(teks))
+    if merah:
+        merah.sort(key=lambda t: (t[1], t[2] or 0))
+        teks = [f"🔴🔴 <b>RINGKASAN MERAH</b> · {jam}", "Saham dengan berita negatif / lagi ditekan — hati-hati:"]
+        teks += [baris(k, c, a, "🔴") for k, _, c, a in merah[:15]]
+        kirim_telegram(cfg, "\n".join(teks))
+
+
 def jalankan_radar_saja(engine, cfg, ringkasan=False):
     """Mode di luar jam bursa: cuma radar berita/narasi/aksi korporasi/IPO."""
     st = muat_state()
     engine.jalankan_radar()
     kirim_alert_berita(engine, cfg, st)
+    kirim_ringkasan_hijau_merah(engine, cfg, st, semua=True)
     simpan_state(st)
     if ringkasan:
         r = engine.radar
